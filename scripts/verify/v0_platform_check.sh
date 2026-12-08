@@ -55,22 +55,32 @@ section "3. NVIDIA driver / GPU"
 if have nvidia-smi; then
   nvidia-smi --query-gpu=index,name,memory.total,driver_version,pci.bus_id --format=csv,noheader | sed 's/^/  [INFO] GPU: /'
   DRV=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -n1 | tr -d ' ')
-  CUDA_DRV=$(nvidia-smi | grep -oE 'CUDA Version: *[0-9.]+' | grep -oE '[0-9.]+$')
+  # header wording differs between driver branches ("CUDA Version", "CUDA Driver Version", ...)
+  CUDA_DRV=$(nvidia-smi | grep -oiE 'CUDA[A-Za-z ]*Version:? *[0-9]+\.[0-9]+' | head -n1 | grep -oE '[0-9]+\.[0-9]+$')
   info "Driver $DRV, max CUDA supported by driver: ${CUDA_DRV:-?}"
   if ver_ge "$DRV" "$MIN_DRIVER"; then ok "Driver $DRV >= $MIN_DRIVER"; else bad "Driver $DRV < $MIN_DRIVER"; fi
   if [ "${DRV%%.*}" = "${TESTED_DRIVER%%.*}" ]; then ok "Driver branch matches tested $TESTED_DRIVER"
   else warn "Driver $DRV differs from Isaac Sim 6.2 tested $TESTED_DRIVER (may still work; note it)"; fi
-  if [ -n "$CUDA_DRV" ] && ver_ge "$CUDA_DRV" "13.0"; then ok "Driver supports CUDA >= 13.0 (torch cu130)"
-  else bad "Driver CUDA ${CUDA_DRV:-?} < 13.0"; fi
-  if nvidia-smi -L | grep -q "4090"; then ok "RTX 4090 found"; else warn "No RTX 4090 in nvidia-smi -L"; fi
+  if [ -z "$CUDA_DRV" ]; then
+    if ver_ge "$DRV" "$MIN_DRIVER"; then warn "Could not parse CUDA version from nvidia-smi; driver >= $MIN_DRIVER implies CUDA 13.0 support"
+    else bad "Could not parse CUDA version and driver < $MIN_DRIVER"; fi
+  elif ver_ge "$CUDA_DRV" "13.0"; then ok "Driver supports CUDA $CUDA_DRV >= 13.0 (torch cu130)"
+  else bad "Driver CUDA $CUDA_DRV < 13.0"; fi
+  nvidia-smi | grep -iE 'CUDA|Driver' | head -n2 | sed 's/^/  [INFO] smi header: /'
+  GPUNAME=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -n1)
+  VRAM_MB=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -n1 | tr -dc '0-9')
+  if nvidia-smi -L | grep -q "4090"; then ok "RTX 4090 found"; else warn "GPU is '$GPUNAME', not the planned RTX 4090"; fi
+  [ "${VRAM_MB:-0}" -ge 16000 ] && ok "VRAM ${VRAM_MB} MiB >= 16 GB" || bad "VRAM ${VRAM_MB:-?} MiB < 16 GB"
   NGPU=$(nvidia-smi -L | wc -l); info "NVIDIA GPU count: $NGPU"
   info "Persistence mode: $(nvidia-smi --query-gpu=persistence_mode --format=csv,noheader | head -n1)"
   BUSY=$(nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader)
   [ -z "$BUSY" ] && ok "No other compute processes on GPU" || warn "Other processes use the GPU: $BUSY"
 else bad "nvidia-smi not found (no NVIDIA driver?)"; fi
 if have lspci; then
-  lspci | grep -Ei 'vga|3d|display' | sed 's/^/  [INFO] PCI: /'
-  if lspci | grep -Ei 'vga|3d|display' | grep -viq nvidia; then
+  # match the device class, not the bus address (e.g. "3d:00.0" is an address)
+  DISP=$(lspci | grep -E '^[0-9a-f:.]+ (VGA compatible controller|3D controller|Display controller):')
+  echo "$DISP" | sed 's/^/  [INFO] PCI: /'
+  if echo "$DISP" | grep -viq nvidia; then
     warn "Non-NVIDIA display adapter present (iGPU). If Isaac Sim picks it or crashes, disable it in BIOS"
   fi
 fi
