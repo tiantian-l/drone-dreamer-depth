@@ -16,6 +16,12 @@ OUT_DIR="$(pwd)/outputs/verify/v1/smoke_$TS"
 mkdir -p "$OUT_DIR"
 LOG="$OUT_DIR/smoke.log"
 
+# The test runs in the background and cannot answer the interactive EULA prompt.
+if [ "${OMNI_KIT_ACCEPT_EULA:-}" != "yes" ]; then
+  echo "Set OMNI_KIT_ACCEPT_EULA=yes first (after reading and accepting the NVIDIA Omniverse EULA):"
+  echo "  export OMNI_KIT_ACCEPT_EULA=yes && bash scripts/verify/v1_smoke_test.sh"
+  exit 2
+fi
 # shellcheck disable=SC1091
 source "$ISAAC_ROOT/env_isaaclab/bin/activate"
 echo "Smoke test: viz=$VIZ timeout=${TIMEOUT_S}s log=$LOG"
@@ -30,6 +36,12 @@ while kill -0 $PID 2>/dev/null; do
     sleep 60; pkill -INT -f "tutorials/00_sim/create_empty.py"; break
   fi
   sleep 5
+  EL=$(( $(date +%s) - START ))
+  if [ $((EL % 30)) -lt 5 ]; then   # heartbeat about every 30 s
+    GPU=$(nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader 2>/dev/null)
+    CACHE=$(du -sh "$HOME/.cache/ov" 2>/dev/null | cut -f1)
+    echo "[heartbeat ${EL}s] log lines=$(wc -l < "$LOG")  gpu(mem,util)=${GPU}  ~/.cache/ov=${CACHE:-n/a}"
+  fi
 done
 wait $PID 2>/dev/null
 nvidia-smi --query-gpu=memory.used,memory.total --format=csv >> "$OUT_DIR/gpu_after.txt" 2>&1
