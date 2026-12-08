@@ -30,6 +30,7 @@ echo "Free space in $ISAAC_ROOT: ${FREE_GB} GB"
 [ "$FREE_GB" -ge 50 ] || { echo "Need >= 50 GB free in $ISAAC_ROOT"; exit 1; }
 
 step "1. uv"
+export PATH="$HOME/.local/bin:$PATH"   # where the uv installer puts it
 if ! command -v uv >/dev/null 2>&1; then
   curl -LsSf https://astral.sh/uv/install.sh | sh      # installs to ~/.local/bin, no sudo
   export PATH="$HOME/.local/bin:$PATH"
@@ -37,8 +38,16 @@ fi
 uv --version
 
 step "2. venv (Python $PY_VER, managed by uv)"
+# Use a uv-managed Python: it ships Python.h, so packages that build C extensions work without python3.12-dev / sudo.
+has_headers() { "$VENV/bin/python" -c "import os,sysconfig,sys; sys.exit(0 if os.path.exists(os.path.join(sysconfig.get_paths()['include'],'Python.h')) else 1)"; }
+if [ -x "$VENV/bin/python" ] && ! has_headers; then
+  echo "Existing venv $VENV uses a Python without headers (system python, no python3.12-dev): recreating it."
+  echo "(Packages come back from the uv cache, so this is quick.)"
+  rm -rf "$VENV"
+fi
 if [ ! -x "$VENV/bin/python" ]; then
-  uv venv --python "$PY_VER" --seed "$VENV"
+  uv python install "$PY_VER"
+  uv venv --python "$PY_VER" --python-preference only-managed --seed "$VENV"
 fi
 # shellcheck disable=SC1091
 source "$VENV/bin/activate"
@@ -63,7 +72,10 @@ echo "Available 3.0 tags: $(git -C "$LAB_DIR" tag -l 'v3.0*' | tr '\n' ' ')"
 
 step "6. Isaac Lab packages (isaaclab.sh -i) + isaaclab_contrib"
 command -v cmake >/dev/null || uv pip install cmake   # docs use apt; pip cmake works without sudo
-( cd "$LAB_DIR" && ./isaaclab.sh -i )
+# Plain "-i" also installs teleop + mimic, which we do not need (teleop builds imgui from source).
+ISAACLAB_EXTRAS="${ISAACLAB_EXTRAS:-newton,rl[rsl-rl],visualizer[kit]}"
+echo "isaaclab.sh -i '$ISAACLAB_EXTRAS'"
+( cd "$LAB_DIR" && ./isaaclab.sh -i "$ISAACLAB_EXTRAS" )
 # -i does not necessarily include contrib (Multirotor, Thruster, Lee controllers): install it explicitly
 uv pip install -e "$LAB_DIR/source/isaaclab_contrib"
 
