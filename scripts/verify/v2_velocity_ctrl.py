@@ -47,7 +47,8 @@ TH = dict(
     hover_pos_drift_m=0.10,  # |p(t_end) - p(t_start)| over the last 2 s of a hover segment
     hover_tilt_deg=3.0,  # max tilt during the last 2 s of a hover segment
     vel_ss_err=0.10,  # |mean(v) - v_cmd| over the last 1 s of a step [m/s]
-    vel_rise_s=1.5,  # time to reach 90 % of the step
+    vel_rise_factor=1.25,  # 90 % rise time <= factor * ln(10)/K_vel (first-order bound, per env and axis)
+    yaw_rise_s=1.5,  # 90 % rise time for the yaw-rate step
     vel_overshoot=0.30,  # (peak - cmd) / cmd
     yaw_ss_err=0.10,  # [rad/s]
     min_alt_m=0.5,
@@ -187,7 +188,15 @@ def main() -> None:
                 r = dict(cmd=cmd[ch], ss_err_max=ss_err.max().item(), rise_s_max=rise.max().item(),
                          overshoot_max=over.max().item(), cross_axis_vel_max=cross)
                 lim = TH["yaw_ss_err"] if ch == 3 else TH["vel_ss_err"]
-                seg_ok = r["ss_err_max"] < lim and r["rise_s_max"] < TH["vel_rise_s"] and r["overshoot_max"] < TH["vel_overshoot"]
+                if ch == 3:
+                    rise_lim = torch.full_like(rise, TH["yaw_rise_s"])
+                else:
+                    k_axis = ctrl.ctrl.K_vel_current[:, ch].to(rise.device)  # (E,) gain used by each env
+                    rise_lim = TH["vel_rise_factor"] * math.log(10.0) / k_axis
+                r["rise_lim_s_min"] = rise_lim.min().item()
+                r["rise_ratio_max"] = (rise / rise_lim).max().item()  # < 1 means within bound
+                seg_ok = (r["ss_err_max"] < lim and r["rise_ratio_max"] < 1.0
+                          and r["overshoot_max"] < TH["vel_overshoot"])
             r = {kk: (round(v, 4) if isinstance(v, float) else v) for kk, v in r.items()}
             r["pass"] = bool(seg_ok)
             ok &= seg_ok
