@@ -1,10 +1,11 @@
 """V3: forward depth camera (Warp multi-mesh ray casting) on the hovering quadrotor.
 
 Per env (env-local frame, drone hovering at (0, 0, 2) with yaw 0):
-  * Wall: 0.2 m thick, 30 x 30 m, front face at x = D_i (D_i = 2.0 + 0.5 * (i % 8)).
+  * Wall: 0.2 m thick, 30 x 30 m, front face at x = D_i (D_i = 3.0 + 0.5 * (i % 8)).
     Every 4th env puts the wall behind the drone instead (x = -10) -> forward view must be empty.
-  * Marker: 0.4 m kinematic cube (rigid body, transforms tracked), centre at (D_i - 1.0, +0.6, +0.4 above
-    the camera), i.e. upper-left in the image.
+  * Marker: 0.4 m kinematic cube (rigid body, transforms tracked). After the hover has settled it is placed
+    relative to the *measured* camera position: front face X_i = (D_i or 4.0) - 1.2 ahead, 0.4 m left,
+    0.3 m up, i.e. upper-left in the image (about 10-15 deg off-axis).
 
 Checks (after a 3 s hover):
   C1 wall: distance_to_image_plane equals (wall_x - camera_x) on all wall pixels  (fronto-parallel plane)
@@ -86,12 +87,12 @@ def main():
         side = math.ceil(math.sqrt(N))
         origins = torch.tensor([[(i % side) * spacing, (i // side) * spacing, 0.0] for i in range(N)], device=dev)
         has_wall = torch.tensor([(i % 4) != 3 for i in range(N)], device=dev)
-        D = torch.tensor([2.0 + 0.5 * (i % 8) for i in range(N)], device=dev)
+        D = torch.tensor([3.0 + 0.5 * (i % 8) for i in range(N)], device=dev)
         wall_cfg = sim_utils.CuboidCfg(size=(0.2, 30.0, 30.0))
         marker_cfg = sim_utils.CuboidCfg(
             size=(MARKER, MARKER, MARKER),
             rigid_props=sim_utils.UsdPhysicsRigidBodyCfg(kinematic_enabled=True),
-            mass_props=sim_utils.MassPropertiesCfg(mass=1.0),
+            mass_props=[sim_utils.MassCfg(mass=1.0)],
         )
         cam_z = SPAWN_Z + CAM_HEIGHT_ABOVE_BASE
         marker_local = torch.zeros(N, 3, device=dev)
@@ -100,8 +101,7 @@ def main():
             prim_utils.create_prim(f"/World/Env_{i}", "Xform", translation=tuple(o))
             wx = (D[i].item() + 0.1) if has_wall[i] else -10.0
             wall_cfg.func(f"/World/Env_{i}/Wall", wall_cfg, translation=(wx, 0.0, cam_z))
-            mx = (D[i].item() if has_wall[i] else 4.0) - 1.0
-            marker_local[i] = torch.tensor([mx, 0.6, cam_z + 0.4], device=dev)
+            marker_local[i] = torch.tensor([0.0, 0.0, -20.0], device=dev)  # parked; placed after the hover
             marker_cfg.func(f"/World/Env_{i}/Marker", marker_cfg, translation=tuple(marker_local[i].tolist()))
 
         robot = Multirotor(make_quadrotor_cfg("/World/Env_[^/]*/Robot", sim_dt=args_cli.dt, init_pos=(0.0, 0.0, SPAWN_Z),
@@ -141,7 +141,16 @@ def main():
         for _ in range(300):  # 3 s hover
             step()
 
+        cam_local = to_torch(cam.data.pos_w) - origins
+        X_front = torch.where(has_wall, D, torch.full_like(D, 4.0)) - 1.2 - cam_local[:, 0]
+        marker_local = torch.stack([cam_local[:, 0] + X_front + MARKER / 2, cam_local[:, 1] + 0.4,
+                                    cam_local[:, 2] + 0.3], dim=1)
+        set_marker(marker_local)
+        for _ in range(5):
+            step()
         st = vehicle_frame_state(robot)
+        log(f"env0: robot pos (local) {(to_torch(robot.data.root_pos_w)[0] - origins[0]).tolist()}, "
+            f"camera pos (local) {cam_local[0].tolist()}")
         log(f"hover: max tilt {st['tilt'].max().item() * 180 / math.pi:.3f} deg, max |yaw| "
             f"{st['yaw'].abs().max().item() * 180 / math.pi:.3f} deg")
 
@@ -157,6 +166,7 @@ def main():
 
         # marker pixels: clearly in front of the wall / of max distance
         cam_local = cam_pos - origins
+        log(f"K[0] = {K[0].tolist()}")
         wall_depth = torch.where(has_wall, (D + origins[:, 0]) - cam_pos[:, 0], torch.full_like(D, maxd))
         marker_mask = d_ip < (wall_depth - 0.5)[:, None, None]
         bg_mask = ~marker_mask
@@ -195,6 +205,7 @@ def main():
         res["C3_centroid_err_px_max"] = cen_err.max().item()
         res["C3_all_upper_left"] = bool(upper_left.all())
         res["C3_marker_depth_err_m_max"] = mk_err.max().item()
+        res["C3_front_pixels_per_env"] = front_mask.flatten(1).sum(1).tolist()
         res["C3_env0"] = dict(u_pred=u_pred[0].item(), v_pred=v_pred[0].item(), u_c=u_c[0].item(), v_c=v_c[0].item())
         ok_c3 = (res["C3_marker_pixels_min"] > 0 and res["C3_centroid_err_px_max"] < TH["marker_centroid_px"]
                  and res["C3_all_upper_left"] and res["C3_marker_depth_err_m_max"] < TH["marker_depth_err_m"])
