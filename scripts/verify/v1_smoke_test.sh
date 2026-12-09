@@ -1,22 +1,34 @@
 #!/usr/bin/env bash
-# V1 (part 3): start Isaac Sim headless through Isaac Lab and step an empty stage.
-# Uses the official tutorial scripts/tutorials/00_sim/create_empty.py (it loops forever, so we stop it after a timeout).
-# PASS = the setup-complete message appears and no Python traceback.
-# Usage (from repo root):  bash scripts/verify/v1_smoke_test.sh [--viz kit]   (default --viz none = headless)
-# First launch can take more than 10 minutes (shader/extension cache). You must accept the
-# NVIDIA Omniverse EULA once: run interactively and answer the prompt, or export OMNI_KIT_ACCEPT_EULA=yes yourself.
+# V1 (part 3): start Isaac Sim headless through Isaac Lab, step an empty stage a fixed number of
+# times and exit (scripts/verify/v1_smoke_sim.py).
+# PASS = exit code 0 and "[V1-SMOKE] RESULT=PASS" in the log.
+# Usage (from repo root):  bash scripts/verify/v1_smoke_test.sh [--viz kit] [--steps N]
+#   defaults: --viz none (headless), --steps 500; TIMEOUT_S (default 1200) caps the whole run.
+# First launch can take several minutes (extension/shader cache). You must accept the NVIDIA
+# Omniverse EULA once: export OMNI_KIT_ACCEPT_EULA=yes after reading it.
+#
+# History: the earlier version ran the official tutorial create_empty.py, which loops forever
+# (while sim.is_running()) and waited for "Setup complete" in the log. Through a pipe Python
+# block-buffers stdout, so that line never reached the log and the test looked hung until timeout.
 
 set -uo pipefail
 ISAAC_ROOT="${ISAAC_ROOT:-$HOME/isaac}"
 LAB_DIR="$ISAAC_ROOT/IsaacLab"
-VIZ="none"; [ "${1:-}" = "--viz" ] && VIZ="${2:-none}"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+VIZ="none"; STEPS=500
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --viz) VIZ="${2:-none}"; shift 2 ;;
+    --steps) STEPS="${2:-500}"; shift 2 ;;
+    *) echo "unknown argument: $1"; exit 2 ;;
+  esac
+done
 TIMEOUT_S="${TIMEOUT_S:-1200}"
 TS=$(date +%Y%m%d_%H%M%S)
-OUT_DIR="$(pwd)/outputs/verify/v1/smoke_$TS"
+OUT_DIR="$REPO_DIR/outputs/verify/v1/smoke_$TS"
 mkdir -p "$OUT_DIR"
 LOG="$OUT_DIR/smoke.log"
 
-# The test runs in the background and cannot answer the interactive EULA prompt.
 if [ "${OMNI_KIT_ACCEPT_EULA:-}" != "yes" ]; then
   echo "Set OMNI_KIT_ACCEPT_EULA=yes first (after reading and accepting the NVIDIA Omniverse EULA):"
   echo "  export OMNI_KIT_ACCEPT_EULA=yes && bash scripts/verify/v1_smoke_test.sh"
@@ -24,31 +36,24 @@ if [ "${OMNI_KIT_ACCEPT_EULA:-}" != "yes" ]; then
 fi
 # shellcheck disable=SC1091
 source "$ISAAC_ROOT/env_isaaclab/bin/activate"
-echo "Smoke test: viz=$VIZ timeout=${TIMEOUT_S}s log=$LOG"
+export PYTHONUNBUFFERED=1
+echo "Smoke test: viz=$VIZ steps=$STEPS timeout=${TIMEOUT_S}s log=$LOG"
+nvidia-smi --query-gpu=name,driver_version,memory.used,memory.total --format=csv > "$OUT_DIR/gpu_before.txt" 2>&1
+
 START=$(date +%s)
-( cd "$LAB_DIR" && timeout --signal=INT "$TIMEOUT_S" \
-    ./isaaclab.sh -p scripts/tutorials/00_sim/create_empty.py --viz "$VIZ" ) 2>&1 | tee "$LOG" &
-PID=$!
-# stop ~60 s after setup completes (enough physics steps); otherwise wait for the timeout
-while kill -0 $PID 2>/dev/null; do
-  if grep -qi "setup complete" "$LOG"; then
-    T_READY=$(( $(date +%s) - START )); echo "== ready after ${T_READY}s, stepping 60 s =="
-    sleep 60; pkill -INT -f "tutorials/00_sim/create_empty.py"; break
-  fi
-  sleep 5
-  EL=$(( $(date +%s) - START ))
-  if [ $((EL % 30)) -lt 5 ]; then   # heartbeat about every 30 s
-    GPU=$(nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader 2>/dev/null)
-    CACHE=$(du -sh "$HOME/.cache/ov" 2>/dev/null | cut -f1)
-    echo "[heartbeat ${EL}s] log lines=$(wc -l < "$LOG")  gpu(mem,util)=${GPU}  ~/.cache/ov=${CACHE:-n/a}"
-  fi
-done
-wait $PID 2>/dev/null
-nvidia-smi --query-gpu=memory.used,memory.total --format=csv >> "$OUT_DIR/gpu_after.txt" 2>&1
+( cd "$LAB_DIR" && timeout --signal=INT --kill-after=60 "$TIMEOUT_S" \
+    ./isaaclab.sh -p "$REPO_DIR/scripts/verify/v1_smoke_sim.py" --viz "$VIZ" --steps "$STEPS" ) 2>&1 | tee "$LOG"
+RC=${PIPESTATUS[0]}
+ELAPSED=$(( $(date +%s) - START ))
+nvidia-smi --query-gpu=memory.used,memory.total --format=csv > "$OUT_DIR/gpu_after.txt" 2>&1
+{ echo "exit_code=$RC"; echo "wall_s=$ELAPSED"; grep '^\[V1-SMOKE\]' "$LOG"; } > "$OUT_DIR/summary.txt"
 
 echo
-if grep -qi "setup complete" "$LOG" && ! grep -q "Traceback" "$LOG"; then
-  echo "V1 smoke test: PASS (startup ${T_READY:-?}s)"; exit 0
+cat "$OUT_DIR/summary.txt"
+if [ "$RC" -eq 0 ] && grep -q "RESULT=PASS" "$LOG"; then
+  echo "V1 smoke test: PASS (wall ${ELAPSED}s)"; exit 0
+elif [ "$RC" -eq 124 ] || [ "$RC" -eq 137 ]; then
+  echo "V1 smoke test: FAIL (timeout after ${TIMEOUT_S}s). Check $LOG"; exit 1
 else
-  echo "V1 smoke test: FAIL. Check $LOG (search for 'Error', 'Traceback', 'Vulkan', 'driver')"; exit 1
+  echo "V1 smoke test: FAIL (exit $RC). Check $LOG (search for 'Error', 'Traceback', 'Vulkan', 'driver')"; exit 1
 fi
