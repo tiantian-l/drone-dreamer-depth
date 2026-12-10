@@ -36,6 +36,7 @@ parser.add_argument("--decimation", type=int, default=10)
 parser.add_argument("--warmup_steps", type=int, default=20)
 parser.add_argument("--policy_steps", type=int, default=300)
 parser.add_argument("--seed", type=int, default=0)
+parser.add_argument("--profile", type=int, default=0, help="1: time each physics sub-step part (adds syncs, slows the loop; not for throughput numbers)")
 parser.add_argument("--out_dir", type=str, default=os.path.join(REPO, "outputs", "verify", "v5", time.strftime("%Y%m%d_%H%M%S")))
 add_launcher_args(parser)
 args_cli = parser.parse_args()
@@ -134,6 +135,9 @@ def main():
         stats = dict(collision=0, out_of_box=0, goal=0, timeout=0, nonfinite_obs=0, reset_pose_err_max=0.0,
                      reset_vel_max=0.0, resets_checked=0)
         tm = dict(physics=0.0, camera=0.0, obs=0.0, reset=0.0)
+        sub = dict(ctrl_apply=0.0, write_data=0.0, sim_step=0.0, robot_update=0.0, contact_update=0.0)
+        exit_axis = dict(x_lo=0, x_hi=0, y=0, z_lo=0, z_hi=0)
+        done_len, done_z, done_tilt = [], [], []
         grav_w = torch.tensor([0.0, 0.0, -1.0], device=dev).expand(N, 3)
 
         def sync():
@@ -149,7 +153,19 @@ def main():
             cmd[:, 3] = a[:, 2]
             t0 = sync()
             hit = torch.zeros(N, dtype=torch.bool, device=dev)
+            prof = timed and bool(args_cli.profile)
             for _ in range(args_cli.decimation):
+                if prof:
+                    s0 = sync(); ctrl.apply(cmd)
+                    s1 = sync(); robot.write_data_to_sim()
+                    s2 = sync(); sim.step(render=False)
+                    s3 = sync(); robot.update(args_cli.dt)
+                    s4 = sync(); contact.update(args_cli.dt)
+                    hit |= to_torch(contact.data.net_forces_w).norm(dim=-1).max(dim=1).values > 1.0
+                    s5 = sync()
+                    for kk, dv in zip(sub, (s1 - s0, s2 - s1, s3 - s2, s4 - s3, s5 - s4)):
+                        sub[kk] += dv
+                    continue
                 ctrl.apply(cmd)
                 robot.write_data_to_sim()
                 sim.step(render=False)
@@ -188,6 +204,15 @@ def main():
             stats["goal"] += int((goal & ~coll & ~out).sum())
             stats["timeout"] += int((timeout & ~coll & ~out & ~goal).sum())
             stats["nonfinite_obs"] += int(bad.sum())
+            oob = out & ~coll
+            exit_axis["x_lo"] += int((oob & (p_local[:, 0] < lo[0])).sum())
+            exit_axis["x_hi"] += int((oob & (p_local[:, 0] > hi[0])).sum())
+            exit_axis["y"] += int((oob & ((p_local[:, 1] < lo[1]) | (p_local[:, 1] > hi[1]))).sum())
+            exit_axis["z_lo"] += int((oob & (p_local[:, 2] < lo[2])).sum())
+            exit_axis["z_hi"] += int((oob & (p_local[:, 2] > hi[2])).sum())
+            done_len.append(ep_len[done].float().cpu())
+            done_z.append(p_local[done, 2].cpu())
+            done_tilt.append(st["tilt"][done].cpu())
             ids = torch.nonzero(done).flatten()
             reset_quadrotor(robot, ctrl, ids, spawn_w[ids])
             if ids.numel():
@@ -233,7 +258,16 @@ def main():
             split_ms_per_policy_step={k: round(v / args_cli.policy_steps * 1e3, 2) for k, v in tm.items()},
             gpu_mem_MiB=dict(before_launch=mem0, after_setup=mem_after_setup, end=mem_peak),
             episodes=dict(stats),
+            out_of_box_by_axis=exit_axis,
         )
+        L = torch.cat(done_len) if done_len else torch.zeros(1)
+        Z = torch.cat(done_z) if done_z else torch.zeros(1)
+        T = torch.cat(done_tilt) if done_tilt else torch.zeros(1)
+        res["episode_len_steps_at_done"] = dict(mean=round(L.mean().item(), 1), min=int(L.min()), max=int(L.max()))
+        res["z_at_done_min_mean_max"] = [round(Z.min().item(), 2), round(Z.mean().item(), 2), round(Z.max().item(), 2)]
+        res["tilt_deg_at_done_mean_max"] = [round(math.degrees(T.mean().item()), 1), round(math.degrees(T.max().item()), 1)]
+        if args_cli.profile:
+            res["physics_substep_ms"] = {k: round(v / (args_cli.policy_steps * args_cli.decimation) * 1e3, 3) for k, v in sub.items()}
         ok = (stats["nonfinite_obs"] == 0 and stats["collision"] > 0 and stats["resets_checked"] > 0
               and stats["reset_pose_err_max"] < 0.05 and stats["reset_vel_max"] < 0.05)
         for k, v in res.items():
