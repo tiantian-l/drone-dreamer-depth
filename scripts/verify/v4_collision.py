@@ -11,6 +11,7 @@ Checks:
   K2 g0: drone x at first contact within [3 - 0.6, 3.0] (the body's front half-extent is < 0.6 m)
   K3 depth camera agrees: at first contact the camera's min depth is < 0.5 m (g0, g2)
   K4 contact time vs geometry: g0 contact happens after the camera's centre depth drops below 0.6 m
+  K5 (--hover_init 1) |spawn height - height after 1 s hover| < 0.05 m for every env
 Writes summary.json to --out_dir.
 """
 
@@ -31,6 +32,7 @@ parser.add_argument("--num_envs", type=int, default=16)
 parser.add_argument("--dt", type=float, default=0.01)
 parser.add_argument("--duration", type=float, default=7.0)
 parser.add_argument("--force_threshold", type=float, default=1.0, help="[N], same as Isaac Lab's ARL task")
+parser.add_argument("--hover_init", type=int, default=1, help="1: start thrusters at hover thrust after reset (K5)")
 parser.add_argument("--out_dir", type=str, default=os.path.join(REPO, "outputs", "verify", "v4", time.strftime("%Y%m%d_%H%M%S")))
 add_launcher_args(parser)
 args_cli = parser.parse_args()
@@ -104,14 +106,14 @@ def main():
         ))
         sim.reset()
         robot.update(args_cli.dt)
-        log(f"device={dev} num_envs={N} contact bodies={contact.num_bodies if hasattr(contact, 'num_bodies') else '?'}")
+        log(f"device={dev} num_envs={N} contact bodies={getattr(contact, 'num_sensors', '?')}")
 
         ctrl = VelocityCommandController(robot, N, dev)
         # V3 found the drone hovering at ~1.22 m although spawned at 2.0 m. Record the height right after
         # sim.reset(), then teleport every drone back to the spawn pose before control starts.
         z_after_sim_reset = (to_torch(robot.data.root_pos_w)[:, 2] - origins[:, 2]).clone()
         spawn = origins + torch.tensor([0.0, 0.0, SPAWN_Z], device=dev)
-        reset_quadrotor(robot, ctrl, torch.arange(N, device=dev), spawn)
+        reset_quadrotor(robot, ctrl, torch.arange(N, device=dev), spawn, hover_init=bool(args_cli.hover_init))
         robot.update(args_cli.dt)
         cmd = torch.zeros(N, 4, device=dev)
         fly = (g == 0) | (g == 1)
@@ -192,7 +194,12 @@ def main():
         k2 = bool(g0.any()) and all(WALL_X - 0.6 <= v <= WALL_X for v in x_at[g0].tolist())
         k3 = bool((min_depth_at[expect & detected] < 0.5).all()) if (expect & detected).any() else False
         k4 = bool((t_center_below[g0] <= first_t[g0]).all()) if g0.any() else False
+        # K5: with hover_init the drone holds its spawn height during the 1 s settle (all envs)
+        sink = SPAWN_Z - mover_z
+        res["K5_sink_after_1s_max"] = round(sink.abs().max().item(), 4)
         checks = dict(K1=k1, K2=k2, K3=k3, K4=k4)
+        if args_cli.hover_init:
+            checks["K5"] = bool(sink.abs().max().item() < 0.05)
         ok = all(checks.values())
         for kk, v in res.items():
             log(f"{kk} = {v}")

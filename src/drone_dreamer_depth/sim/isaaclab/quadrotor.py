@@ -112,10 +112,38 @@ def vehicle_frame_state(robot: Multirotor) -> dict[str, torch.Tensor]:
     return dict(pos_w=pos_w, vel_v=vel_v, yaw_rate=ang_vel_w[:, 2], tilt=tilt, yaw=yaw)
 
 
+GRAVITY = 9.81
+
+
+def set_hover_thrust(robot: Multirotor, ctrl: VelocityCommandController, env_ids: torch.Tensor) -> None:
+    """Set the thruster state (curr_thrust) of env_ids to the hover thrust m*g distributed by the allocation pinv.
+
+    Why: in Isaac Lab 3.0 Multirotor builds the Thruster before it writes init_state.rps into default_thruster_rps,
+    so the thruster gets zero initial rps and Thruster.reset_idx sets curr_thrust = 0. After every reset the drone
+    then free-falls until the motors spin up; the velocity controller has no position loop, so the height is lost
+    (V2/V3: 2.0 m -> 1.22 m; V4 trace: 0.012 m in 0.05 s = free fall).
+    """
+    A = to_torch(robot.allocation_matrix).to(ctrl.alloc_pinv.device)  # (6, n_thr)
+    fz_row = int(A.sum(dim=1).abs().argmax())  # collective-thrust row
+    mass = ctrl.mass
+    mass = mass[env_ids] if torch.is_tensor(mass) and mass.numel() > 1 else mass
+    wrench = torch.zeros(env_ids.numel(), 6, device=ctrl.alloc_pinv.device)
+    wrench[:, fz_row] = torch.as_tensor(mass, device=wrench.device, dtype=wrench.dtype).reshape(-1) * GRAVITY
+    hover = wrench @ ctrl.alloc_pinv.T  # (n, n_thr)
+    offset = 0
+    for act in robot.actuators.values():
+        if not hasattr(act, "curr_thrust"):
+            raise AttributeError(f"thruster actuator {type(act).__name__} has no curr_thrust; check isaaclab_contrib")
+        n_thr = act.curr_thrust.shape[1]
+        act.curr_thrust[env_ids] = hover[:, offset:offset + n_thr].to(act.curr_thrust.dtype)
+        offset += n_thr
+    # thrust_target is overwritten by ctrl.apply() before the next physics step, so it is not touched here.
+
+
 def reset_quadrotor(robot: Multirotor, ctrl: VelocityCommandController, env_ids: torch.Tensor,
-                    pos_w: torch.Tensor, yaw: torch.Tensor | None = None) -> None:
+                    pos_w: torch.Tensor, yaw: torch.Tensor | None = None, hover_init: bool = True) -> None:
     """Teleport selected envs to pos_w (len(env_ids), 3) with the given yaw, zero velocity, reset thrusters
-    and controller state."""
+    and controller state. hover_init=True starts the thrusters at hover thrust (see set_hover_thrust)."""
     if env_ids.numel() == 0:
         return
     n = env_ids.numel()
@@ -128,3 +156,5 @@ def reset_quadrotor(robot: Multirotor, ctrl: VelocityCommandController, env_ids:
     robot.write_root_velocity_to_sim_index(root_velocity=torch.zeros(n, 6, device=pos_w.device), env_ids=env_ids)
     robot.reset(env_ids)
     ctrl.ctrl.reset_idx(env_ids)
+    if hover_init:
+        set_hover_thrust(robot, ctrl, env_ids)
