@@ -110,3 +110,21 @@ def vehicle_frame_state(robot: Multirotor) -> dict[str, torch.Tensor]:
     pitch = math_utils.wrap_to_pi(pitch)
     tilt = torch.acos(torch.clamp(torch.cos(roll) * torch.cos(pitch), -1.0, 1.0))
     return dict(pos_w=pos_w, vel_v=vel_v, yaw_rate=ang_vel_w[:, 2], tilt=tilt, yaw=yaw)
+
+
+def reset_quadrotor(robot: Multirotor, ctrl: VelocityCommandController, env_ids: torch.Tensor,
+                    pos_w: torch.Tensor, yaw: torch.Tensor | None = None) -> None:
+    """Teleport selected envs to pos_w (len(env_ids), 3) with the given yaw, zero velocity, reset thrusters
+    and controller state."""
+    if env_ids.numel() == 0:
+        return
+    n = env_ids.numel()
+    if yaw is None:
+        yaw = torch.zeros(n, device=pos_w.device)
+    zeros = torch.zeros_like(yaw)
+    quat = math_utils.quat_from_euler_xyz(zeros, zeros, yaw)  # (x, y, z, w)
+    pose = torch.cat([pos_w, quat], dim=1)
+    robot.write_root_pose_to_sim_index(root_pose=pose, env_ids=env_ids)
+    robot.write_root_velocity_to_sim_index(root_velocity=torch.zeros(n, 6, device=pos_w.device), env_ids=env_ids)
+    robot.reset(env_ids)
+    ctrl.ctrl.reset_idx(env_ids)
