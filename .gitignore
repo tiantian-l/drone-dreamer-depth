@@ -1,0 +1,11 @@
+# run outputs (verification reports, training runs)
+outputs/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+env_isaaclab/
+
+# macOS
+.DS_Store
