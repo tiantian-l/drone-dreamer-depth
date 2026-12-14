@@ -1,0 +1,4 @@
+[submodule "third_party/dreamerv3"]
+	path = third_party/dreamerv3
+	url = git@github.com:tiantian-l/dreamerv3.git
+	branch = depth-nav
