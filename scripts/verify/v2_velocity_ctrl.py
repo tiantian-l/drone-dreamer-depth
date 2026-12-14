@@ -31,6 +31,8 @@ parser.add_argument("--dt", type=float, default=0.01, help="physics dt [s]")
 parser.add_argument("--v_fwd", type=float, default=1.0, help="forward step [m/s]")
 parser.add_argument("--v_up", type=float, default=0.5, help="vertical step magnitude [m/s]")
 parser.add_argument("--yaw_rate", type=float, default=0.5, help="yaw-rate step [rad/s]")
+parser.add_argument("--k_vel_z", type=float, default=None,
+                    help="override the vertical Lee K_vel for all envs (default: ARL midpoint 1.75 / random range)")
 parser.add_argument("--randomize", action="store_true", help="randomize thruster constants and Lee gains (ARL ranges)")
 parser.add_argument("--out_dir", type=str, default=os.path.join(REPO, "outputs", "verify", "v2", time.strftime("%Y%m%d_%H%M%S")))
 add_launcher_args(parser)
@@ -119,6 +121,10 @@ def main() -> None:
         robot.update(args_cli.dt)
 
         ctrl = VelocityCommandController(robot, N, dev, randomize_gains=args_cli.randomize)
+        if args_cli.k_vel_z is not None:
+            # no reset happens after this point, so reset_idx cannot re-sample the gain back
+            ctrl.ctrl.K_vel_current[:, 2] = args_cli.k_vel_z
+        log(f"K_vel (env0) = {ctrl.ctrl.K_vel_current[0].tolist()}")
         mass = ctrl.mass
         hover_thrust = (mass * 9.81).mean().item()
         log(f"mass_kg={mass.mean().item():.4f} hover_thrust_N={hover_thrust:.3f} "
@@ -129,6 +135,9 @@ def main() -> None:
         rows_t, rows = [], {k: [] for k in ("pos", "vel", "yaw_rate", "tilt", "thrust", "cmd")}
         seg_bounds = []
         k = 0
+        act = next(iter(robot.actuators.values()))
+        t_rng = getattr(act.cfg, "thrust_range", (0.0, float("inf")))
+        des_min, des_max, sat_steps = float("inf"), -float("inf"), 0  # desired per-motor thrust vs thruster range
         t_loop = time.perf_counter()
         for name, dur, cmd, _, _ in schedule:
             n_steps = int(round(dur / args_cli.dt))
@@ -136,6 +145,10 @@ def main() -> None:
             cmd_buf[:] = torch.tensor(cmd, device=dev, dtype=torch.float32)
             for _ in range(n_steps):
                 ctrl.apply(cmd_buf)
+                des = ctrl.last_thrust
+                des_min = min(des_min, des.min().item())
+                des_max = max(des_max, des.max().item())
+                sat_steps += int(((des < t_rng[0] - 1e-6) | (des > t_rng[1] + 1e-6)).any().item())
                 robot.write_data_to_sim()
                 sim.step(render=False)
                 robot.update(args_cli.dt)
@@ -166,6 +179,11 @@ def main() -> None:
         ok &= finite and min_alt > TH["min_alt_m"]
         results["finite"] = finite
         results["min_alt_m"] = round(min_alt, 3)
+        results["k_vel_env0"] = [round(v, 4) for v in ctrl.ctrl.K_vel_current[0].tolist()]
+        results["desired_thrust_min_max_N"] = [round(des_min, 3), round(des_max, 3)]
+        results["thruster_range_N"] = list(t_rng)
+        results["saturated_step_frac"] = round(sat_steps / max(k, 1), 4)  # steps where any env/motor is outside the range
+        log(f"desired thrust min/max = {des_min:.3f}/{des_max:.3f} N (range {t_rng}), saturated steps = {sat_steps}/{k}")
 
         for (name, a, b), (_, _, cmd, ch, kind) in zip(seg_bounds, schedule):
             ts = t[a:b]
