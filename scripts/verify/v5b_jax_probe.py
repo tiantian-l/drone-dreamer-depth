@@ -87,7 +87,15 @@ def check(name, fn):
     CHECKS[name] = bool(ok)
     RES[name] = info
     log(f"{name}: {'PASS' if ok else 'FAIL'}  {json.dumps(info, default=str)[:600]}")
+    write_summary("PARTIAL")
     return ok
+
+
+def write_summary(result):
+    os.makedirs(args_cli.out_dir, exist_ok=True)
+    with open(os.path.join(args_cli.out_dir, "summary.json"), "w") as fh:
+        json.dump(dict(result=result, checks=CHECKS, details=RES, args=vars(args_cli), python=sys.version,
+                       xla_flags=os.environ.get("XLA_FLAGS", "")), fh, indent=2, default=str)
 
 
 def main():
@@ -151,7 +159,8 @@ def main():
         dreamer_dir = os.path.join(REPO, "third_party", "dreamerv3")
         sys.path.append(overlay)
         sys.path.append(dreamer_dir)
-        log(f"XLA_PYTHON_CLIENT_PREALLOCATE={os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE')} overlay={overlay}")
+        log(f"XLA_PYTHON_CLIENT_PREALLOCATE={os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE')} "
+            f"XLA_FLAGS='{os.environ.get('XLA_FLAGS', '')}' overlay={overlay}")
 
         def j1():
             import importlib
@@ -184,7 +193,10 @@ def main():
             return backend == "gpu", dict(backend=backend, devices=[str(d) for d in devs],
                                          x_device=str(list(x.devices())[0]), mapped_libs=mapped_cuda_libs())
 
-        if not check("J2_gpu", j2):
+        ok2 = check("J2_gpu", j2)
+        for p in RES["J2_gpu"].get("mapped_libs", []):
+            log(f"  mapped: {p}")
+        if not ok2:
             return finish()
 
         # ---------------- J3 compute correctness on the GPU vs CPU reference
@@ -193,15 +205,19 @@ def main():
             a = rng.standard_normal((1024, 1024), dtype=np.float32)
             b = rng.standard_normal((1024, 1024), dtype=np.float32)
             ref = a.astype(np.float64) @ b.astype(np.float64)
+            log("  J3: f32 matmul ...")
             t0 = time.perf_counter()
             mm = jax.jit(lambda x, y: x @ y)
             out = np.asarray(mm(a, b).block_until_ready())
             compile_s = time.perf_counter() - t0
             err_f32 = float(np.abs(out - ref).max() / np.abs(ref).max())
+            log("  J3: bf16 matmul ...")
             out_bf = np.asarray(jax.jit(lambda x, y: (x.astype(jnp.bfloat16) @ y.astype(jnp.bfloat16)).astype(jnp.float32))(a, b))
             err_bf16 = float(np.abs(out_bf - ref).max() / np.abs(ref).max())
             img = rng.standard_normal((4, 64, 96, 1), dtype=np.float32)
             ker = rng.standard_normal((4, 4, 1, 8), dtype=np.float32)
+            log("  J3: conv + grad ...")
+
             def conv_fn(x, k):
                 return jax.lax.conv_general_dilated(x, k, (2, 2), "SAME", dimension_numbers=("NHWC", "HWIO", "NHWC"))
             out_c = np.asarray(jax.jit(conv_fn)(img, ker))
@@ -281,10 +297,7 @@ def main():
 
 def finish():
     ok = len(CHECKS) == 5 and all(CHECKS.values())
-    os.makedirs(args_cli.out_dir, exist_ok=True)
-    with open(os.path.join(args_cli.out_dir, "summary.json"), "w") as fh:
-        json.dump(dict(result="PASS" if ok else "FAIL", checks=CHECKS, details=RES, args=vars(args_cli),
-                       python=sys.version), fh, indent=2, default=str)
+    write_summary("PASS" if ok else "FAIL")
     log(f"checks = {CHECKS}")
     log(f"out_dir={args_cli.out_dir}")
     log(f"RESULT={'PASS' if ok else 'FAIL'}")
