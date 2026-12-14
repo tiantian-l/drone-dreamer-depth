@@ -93,6 +93,7 @@ def main():
         robot.update(args_cli.dt)
         # after the reset: reset_idx re-samples gains from the (fixed) range, which would undo this
         K_DEF = 1.75
+        ctrl.ctrl.K_vel_current[~alt, 2] = K_DEF  # set explicitly: the package default changed to 3.0 on 2026-12-14
         ctrl.ctrl.K_vel_current[alt, 2] = args_cli.k_up_alt
         K_up = torch.where(alt, torch.full((N,), args_cli.k_up_alt, device=dev), torch.full((N,), K_DEF, device=dev))
         log(f"vertical K_vel: {K_DEF} for {int((~alt).sum())} envs, {args_cli.k_up_alt} for {int(alt.sum())} envs")

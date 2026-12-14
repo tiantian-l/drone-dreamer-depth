@@ -32,7 +32,7 @@ parser.add_argument("--v_fwd", type=float, default=1.0, help="forward step [m/s]
 parser.add_argument("--v_up", type=float, default=0.5, help="vertical step magnitude [m/s]")
 parser.add_argument("--yaw_rate", type=float, default=0.5, help="yaw-rate step [rad/s]")
 parser.add_argument("--k_vel_z", type=float, default=None,
-                    help="override the vertical Lee K_vel for all envs (default: ARL midpoint 1.75 / random range)")
+                    help="override the vertical Lee K_vel for all envs (default: package gains, 3.0 since 2026-12-14 / random range)")
 parser.add_argument("--randomize", action="store_true", help="randomize thruster constants and Lee gains (ARL ranges)")
 parser.add_argument("--out_dir", type=str, default=os.path.join(REPO, "outputs", "verify", "v2", time.strftime("%Y%m%d_%H%M%S")))
 add_launcher_args(parser)

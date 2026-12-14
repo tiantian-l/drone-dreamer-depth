@@ -22,14 +22,17 @@ from isaaclab_contrib.assets import Multirotor, MultirotorCfg
 from isaaclab_contrib.controllers import LeeVelControllerCfg
 
 # Gains: midpoints of the ranges used by Isaac Lab's ARL navigation task
-# (isaaclab_tasks/contrib/drone_arl/navigation/config/arl_robot_1/navigation_env_cfg.py).
+# (isaaclab_tasks/contrib/drone_arl/navigation/config/arl_robot_1/navigation_env_cfg.py),
+# except the vertical K_vel: 3.0 instead of ARL's 1.75 (decided 2026-12-14). Aerial Gym's generic Lee config uses
+# 2.0-3.0 on all three axes; V2 at 3.0: up/down t90 0.79/0.58 s (was 1.34/1.14 s), no overshoot, no saturation,
+# other axes unchanged (outputs/verify/v2/20261214_173004).
 LEE_VEL_GAINS_FIXED = dict(
-    K_vel_range=((3.0, 3.0, 1.75), (3.0, 3.0, 1.75)),
+    K_vel_range=((3.0, 3.0, 3.0), (3.0, 3.0, 3.0)),
     K_rot_range=((1.725, 1.725, 0.325), (1.725, 1.725, 0.325)),
     K_angvel_range=((0.45, 0.45, 0.0825), (0.45, 0.45, 0.0825)),
 )
 LEE_VEL_GAINS_ARL_RANDOM = dict(
-    K_vel_range=((2.5, 2.5, 1.5), (3.5, 3.5, 2.0)),
+    K_vel_range=((2.5, 2.5, 2.5), (3.5, 3.5, 3.5)),  # vertical centred on 3.0 like the fixed gains (ARL: 1.5-2.0)
     K_rot_range=((1.6, 1.6, 0.25), (1.85, 1.85, 0.4)),
     K_angvel_range=((0.4, 0.4, 0.075), (0.5, 0.5, 0.09)),
 )
