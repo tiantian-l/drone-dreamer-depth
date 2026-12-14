@@ -10,6 +10,7 @@
 #
 # nvidia-cuda-nvcc-cu12 >= 12.8: XLA calls ptxas from this wheel, and the RTX 5090 (Blackwell, sm_120) needs
 # CUDA >= 12.8 (the PyBullet project's cloud/setup.sh pins the same). optax is pinned for JAX 0.4.x compatibility.
+# ruamel.yaml: dreamerv3/main.py loads configs.yaml with it (added for the training script, 2026-12-14).
 set -euo pipefail
 JAX_VERSION="${1:-0.4.33}"
 OPTAX_VERSION="${OPTAX_VERSION:-0.2.4}"
@@ -23,7 +24,7 @@ fi
 mkdir -p "$OVERLAY"
 PKGS=("jax[cuda12]==$JAX_VERSION" "optax==$OPTAX_VERSION" "nvidia-cuda-nvcc-cu12>=12.8"
       chex "ninjax>=3.5.1" "elements>=3.19.1" "granular>=0.20.3" "portal>=3.5.0" "scope>=0.4.4"
-      jaxtyping einops colored_traceback tqdm)
+      jaxtyping einops colored_traceback tqdm ruamel.yaml)
 echo "Installing into $OVERLAY for $($PY --version): ${PKGS[*]}"
 if command -v uv >/dev/null 2>&1; then
   uv pip install --python "$PY" --target "$OVERLAY" "${PKGS[@]}"

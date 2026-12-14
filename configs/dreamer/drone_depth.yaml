@@ -1,0 +1,56 @@
+# Named config blocks for the official DreamerV3 (third_party/dreamerv3, upstream e01491f), same format as
+# dreamerv3/configs.yaml. Applied in order: upstream defaults -> each name given with --configs (looked up here first,
+# then in upstream configs.yaml) -> CLI overrides (e.g. --run.train_ratio 256).
+# Default for the Isaac run: --configs size12m drone_depth
+
+drone_depth:
+  # first short run on s_0_empty (V5b-1 + V5b-2 merged): starting point = old PyBullet drone_nav settings
+  logdir: outputs/train/{timestamp}
+  batch_size: 16
+  batch_length: 64
+  replay:
+    size: 1e6
+  jax:
+    platform: cuda
+    prealloc: False          # Isaac (torch) shares the GPU; JAX allocates on demand
+    compute_dtype: bfloat16
+  run:
+    steps: 3e5
+    train_ratio: 512
+    log_every: 60
+    report_every: 600
+    save_every: 900
+    debug: True              # no env subprocesses (not used by our loop, kept for clarity)
+  logger:
+    outputs: [jsonl, scope]
+    filter: 'score|length|fps|ratio|train/loss/|epstats/log/(success|collision|crash|timeout)/sum|perf/'
+
+# CPU smoke test of the loop (point-mass backend, tiny networks); see scripts/train/train_cpu_smoke.py
+drone_cpu_smoke:
+  logdir: /tmp/ddd_cpu_smoke/{timestamp}
+  batch_size: 4
+  batch_length: 16
+  report_length: 8
+  replay:
+    size: 1e4
+  jax:
+    platform: cpu
+    prealloc: False
+    compute_dtype: float32
+    jit: True
+  run:
+    steps: 2000
+    train_ratio: 32
+    log_every: 5
+    report_every: 20
+    save_every: 1e9
+    debug: True
+  logger:
+    outputs: [jsonl]
+    filter: 'score|length|fps|perf/|train/loss/'
+  agent:
+    .*\.rssm: {deter: 64, hidden: 32, classes: 4, stoch: 4, blocks: 4}
+    .*\.depth: 4
+    .*\.units: 32
+    .*\.layers: 1
+    .*\.bins: 5
