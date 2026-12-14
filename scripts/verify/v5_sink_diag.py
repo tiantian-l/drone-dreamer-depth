@@ -14,6 +14,9 @@ vertical tracking: mean |v_cmd - v_meas|, signed bias mean(v_meas - v_cmd), and 
 reference model v_ref (gain K_vel,z = 1.75, i.e. what the Lee loop is designed to do): mean and RMS of v_meas - v_ref.
 A zero-mean command through a linear first-order loop gives zero-mean height change; a clearly negative bias or
 residual means a nonlinearity (thrust saturation, asymmetric motor dynamics) or a bug.
+Every group is run twice: with the default vertical gain K_vel,z = 1.75 (ARL midpoint) and with --k_up_alt
+(default 3.0). With a proportional velocity loop the steady vertical bias from a thrust deficit scales ~1/K_vel,z,
+so the sink should shrink by roughly 1.75/3.0 if the asymmetric-motor explanation holds.
 Diagnostic only: exit code 0 if it ran.
 """
 
@@ -35,6 +38,7 @@ parser.add_argument("--dt", type=float, default=0.01)
 parser.add_argument("--decimation", type=int, default=10)
 parser.add_argument("--duration", type=float, default=5.0)
 parser.add_argument("--seed", type=int, default=0)
+parser.add_argument("--k_up_alt", type=float, default=3.0, help="second vertical K_vel to compare against 1.75")
 parser.add_argument("--out_dir", type=str, default=os.path.join(REPO, "outputs", "verify", "v5_sink", time.strftime("%Y%m%d_%H%M%S")))
 add_launcher_args(parser)
 args_cli = parser.parse_args()
@@ -72,8 +76,9 @@ def main():
         sim = SimulationContext(sim_cfg)
         dev = sim.device
         G = len(GROUPS)
-        N = G * args_cli.envs_per_group
+        N = 2 * G * args_cli.envs_per_group
         g = torch.arange(N, device=dev) % G
+        alt = (torch.arange(N, device=dev) // G) % 2 == 1   # second half of each block: alternative vertical gain
         side = math.ceil(math.sqrt(N))
         origins = torch.tensor([[(i % side) * 10.0, (i // side) * 10.0, 0.0] for i in range(N)], device=dev)
         for i in range(N):
@@ -86,6 +91,11 @@ def main():
         spawn = origins + torch.tensor([0.0, 0.0, SPAWN_Z], device=dev)
         reset_quadrotor(robot, ctrl, torch.arange(N, device=dev), spawn)
         robot.update(args_cli.dt)
+        # after the reset: reset_idx re-samples gains from the (fixed) range, which would undo this
+        K_DEF = 1.75
+        ctrl.ctrl.K_vel_current[alt, 2] = args_cli.k_up_alt
+        K_up = torch.where(alt, torch.full((N,), args_cli.k_up_alt, device=dev), torch.full((N,), K_DEF, device=dev))
+        log(f"vertical K_vel: {K_DEF} for {int((~alt).sum())} envs, {args_cli.k_up_alt} for {int(alt.sum())} envs")
 
         act = next(iter(robot.actuators.values()))
         rng = getattr(act.cfg, "thrust_range", None)
@@ -104,7 +114,6 @@ def main():
         vz_bias = torch.zeros(N, device=dev)       # signed mean(v_meas - v_cmd)
         ref_res = torch.zeros(N, device=dev)       # signed mean(v_meas - v_ref), v_ref = first-order model of the command
         ref_res_sq = torch.zeros(N, device=dev)
-        K_up = 1.75                                 # vertical K_vel used by VelocityCommandController (fixed gains)
         v_ref = torch.zeros(N, device=dev)
         tilt_max = torch.zeros(N, device=dev)
         thr_min = torch.full((N,), float("inf"), device=dev)
@@ -137,7 +146,7 @@ def main():
                 yaw_torque += ctrl.last_wrench[:, 5].abs()
                 st = vehicle_frame_state(robot)
                 vz = st["vel_v"][:, 2]
-                v_ref += (cmd[:, 2] - v_ref) * (1.0 - math.exp(-K_up * args_cli.dt))
+                v_ref += (cmd[:, 2] - v_ref) * (1.0 - torch.exp(-K_up * args_cli.dt))
                 vz_err += (cmd[:, 2] - vz).abs()
                 vz_bias += vz - cmd[:, 2]
                 ref_res += vz - v_ref
@@ -147,8 +156,10 @@ def main():
         dz = to_torch(robot.data.root_pos_w)[:, 2] - spawn[:, 2]
 
         out = {}
-        for gi, name in enumerate(GROUPS):
-            m = g == gi
+        for gi, gname in enumerate(GROUPS):
+          for use_alt in (False, True):
+            m = (g == gi) & (alt == use_alt)
+            name = f"{gname}@K{args_cli.k_up_alt if use_alt else K_DEF}"
             out[name] = dict(
                 dz_mean=round(dz[m].mean().item(), 3), dz_min=round(dz[m].min().item(), 3),
                 sat_frac=round((sat_steps[m] / n_phys).mean().item(), 3),
@@ -164,7 +175,7 @@ def main():
                 tilt_max_deg=round(math.degrees(tilt_max[m].max().item()), 1),
             )
         for name, v in out.items():
-            log(f"{name:8s} {v}")
+            log(f"{name:14s} {v}")
         os.makedirs(args_cli.out_dir, exist_ok=True)
         with open(os.path.join(args_cli.out_dir, "summary.json"), "w") as fh:
             json.dump(dict(groups=out, thrust_range=[t_min, t_max], mg=mg, args=vars(args_cli),
